@@ -10,6 +10,13 @@ import (
 	_ "image/png"
 
 	lz4 "github.com/pierrec/lz4/v4"
+	// BMP is not an optional extra. The BYOS contract has /api/display return a
+	// 1-bit BMP, because that is what the stock TRMNL firmware renders, so it is
+	// the format a server is most likely to hand back. Terminus happens to serve
+	// PNG, which is why the gap stayed hidden until the shim was pointed at a
+	// different BYOS and every fetch failed with "image: unknown format" — a
+	// message that names no format and so points nowhere near its own cause.
+	_ "golang.org/x/image/bmp"
 	"golang.org/x/image/draw"
 )
 
