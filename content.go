@@ -27,7 +27,7 @@ import (
 // the app was in Custom Content, which a reconnect does not tell (the app sends
 // its next engine request on its own schedule, minutes later).
 type contentServer struct {
-	active atomic.Bool // the app's last engine request was a POST
+	active atomic.Bool // the app's last engine request was a POST, or it forwarded a touch
 }
 
 // contentEvent is what answering a request means for the screen.

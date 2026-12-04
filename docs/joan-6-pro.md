@@ -209,7 +209,9 @@ connection that finds the app in it:
 - pushes it in full again on the connection's first engine POST, which follows
   the room query that redraws the screen. Later engine POSTs push nothing.
 
-A bridge that restarts knows nothing of the app and waits for its engine POST.
+A bridge that restarts knows nothing of the app and waits for its engine POST
+(up to 5 min) or a touch: the app forwards touches only in Custom Content
+(`handleTouch` checks for it), so a touch starts the pushing as well.
 
 A touch runs the TRMNL fetch in the background, so hellos and requests are
 answered while it runs. Touches that come meanwhile are ignored; the new image

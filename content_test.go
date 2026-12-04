@@ -346,6 +346,22 @@ func TestServeProWaitsForCustomContentOnAFreshBridge(t *testing.T) {
 	checkWrites(t, got, [][]byte{helloAck(1)})
 }
 
+// The app forwards touches only in Custom Content: a touch on a bridge that
+// did not know starts the pushing, and the next connection knows it too.
+func TestServeProTouchShowsCustomContent(t *testing.T) {
+	fc := &frameStore{}
+	packed := framebuffer(pv3.Joan6Pro, 0x77)
+	fc.set(packed)
+	app := &contentServer{}
+	got := runProWith(t, fc, &scriptedSession{reads: []readResult{
+		hello(1), idle, msg(pv3.Touch{X: 100, Y: 200}), idle, imageAck,
+	}}, app, func() {})
+	checkWrites(t, got, [][]byte{helloAck(1), pv3.Joan6Pro.EncodeFrame(packed, proID)})
+	if !app.inContent() {
+		t.Error("inContent = false after a forwarded touch")
+	}
+}
+
 // A touch's refresh runs in the background: while it is still fetching, the
 // next hello is answered at once, and a second touch starts no second refresh.
 func TestServeProTouchDoesNotBlock(t *testing.T) {

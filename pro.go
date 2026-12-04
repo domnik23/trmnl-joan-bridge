@@ -59,10 +59,12 @@ type inFlight struct {
 // once and echoes the hello's ID: the Pro keeps its connection open and numbers
 // its heartbeats, and drops a connection whose hello gets another ID.
 //
-// A touch runs onTouch (the TRMNL refresh, which can take a while) in the
-// background, so that the hellos and the app's requests are still answered in
-// time; touches that come while it runs are ignored. The new image goes out at
-// the next poll.
+// The app forwards touches only in Custom Content, so a touch also starts the
+// pushing when the bridge did not know (it was restarted while the app was in
+// the mode). A touch runs onTouch (the TRMNL refresh, which can take a while) in
+// the background, so that the hellos and the app's requests are still answered
+// in time; touches that come while it runs are ignored. The new image goes out
+// at the next poll.
 //
 // Returns when the device disconnects, an awaited ACK does not come, or the
 // device is silent for t.silence.
@@ -143,6 +145,13 @@ func servePro(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, app 
 				}
 				wait = nil
 			case pv3.Touch:
+				// The app forwards touches only in Custom Content (handleTouch in
+				// its source), so a touch tells a bridge that has just started.
+				if !showing {
+					showing, repaint, lastDisplayed = true, true, nil
+					app.active.Store(true)
+					log.Printf("[%s] touch forwarded: the Joan app is in Custom Content, pushing the frame once the link is quiet", remote)
+				}
 				if !refreshing.CompareAndSwap(false, true) {
 					log.Printf("[%s] touch (%d,%d) ignored: the playlist is already advancing", remote, m.X, m.Y)
 					break
