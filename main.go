@@ -89,6 +89,13 @@ func main() {
 	}
 	go tc.loop(fc)
 
+	// A Joan 6 Pro's connections share one contentServer: it remembers whether
+	// the app is in Custom Content across reconnects.
+	var app *contentServer
+	if panel.Name == pv3.Joan6Pro.Name {
+		app = &contentServer{}
+	}
+
 	ln, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *addr, err)
@@ -101,17 +108,18 @@ func main() {
 			log.Printf("accept: %v", err)
 			continue
 		}
-		go handleConn(conn, fc, st, tc, panel, *captureDir)
+		go handleConn(conn, fc, st, tc, panel, app, *captureDir)
 	}
 }
 
 // handleConn serves a Joan connection for its full lifetime: it wraps the socket
-// as a session and runs the heartbeat exchange policy (serve). The touch handler
+// as a session and runs the heartbeat exchange policy (serve, or servePro for a
+// Joan 6 Pro, whose app the shared contentServer answers). The touch handler
 // advances the TRMNL playlist by re-polling. With captureDir set, the connection
 // is recorded to a capture file first. A device that opens with a TLS handshake
 // is logged and dropped: its firmware wants an encrypted session, which plaintext
 // PV3 cannot serve, and reading it as PV3 would only report a garbled length.
-func handleConn(conn net.Conn, fc *frameStore, st *deviceStatus, tc *trmnlClient, panel pv3.Panel, captureDir string) {
+func handleConn(conn net.Conn, fc *frameStore, st *deviceStatus, tc *trmnlClient, panel pv3.Panel, app *contentServer, captureDir string) {
 	defer conn.Close()
 	remote := conn.RemoteAddr().String()
 	log.Printf("[%s] connected", remote)
@@ -142,10 +150,10 @@ func handleConn(conn net.Conn, fc *frameStore, st *deviceStatus, tc *trmnlClient
 			log.Printf("[%s] touch refresh failed: %v", remote, err)
 		}
 	}
-	if panel.Name == pv3.Joan6Pro.Name {
+	if app != nil {
 		// The Joan 6 Pro runs the Joan app, which must be put into Custom Content,
 		// and takes one packet at a time.
-		servePro(s, fc, st, panel, &contentServer{}, proPacing, onTouch, remote)
+		servePro(s, fc, st, panel, app, proPacing, onTouch, remote)
 		return
 	}
 	serve(s, fc, st, panel, onTouch, remote)

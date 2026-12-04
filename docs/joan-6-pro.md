@@ -5,7 +5,7 @@ images on a Joan 6 Pro: it reads the Pro's compressed hello, puts the Joan app
 that runs on the device into its **Custom Content** mode, and then pushes frames
 for the 758×1024 portrait grid. The app leaves a pushed frame on screen and
 forwards touches. Unconfirmed: the column scan start (`ColStart` 340), whether
-the frame stays up over hours and reconnects, and touch handling
+the frame stays up over hours, the push after a reconnect, and touch handling
 ([Open questions](#open-questions)).
 
 Everything below comes from one Joan 6 Pro (app 6.2.10, `org.visionect.joan`;
@@ -25,7 +25,9 @@ used for read-only comparison.
    ([The Joan app and Custom Content](#the-joan-app-and-custom-content)).
 3. **Frames.** Once the app has asked for rendering (`POST vss://engine`) the
    shim pushes the current frame in full, then new images as partials or full
-   frames as for the Joan 6. `DELETE vss://engine` stops the pushing.
+   frames as for the Joan 6. `DELETE vss://engine` stops the pushing. After a
+   reconnect the shim pushes the frame again right away
+   ([Reconnects](#reconnects)).
 4. **One packet at a time.** Every reply and frame waits for the device's ACK of
    the one before it, and a frame also waits for the link to be quiet
    ([One packet at a time](#one-packet-at-a-time)). This is `servePro` in
@@ -140,9 +142,11 @@ on its `/loading` route and:
    `{backend: "HTML", url: "<portal>/uuid/<UUID>/", width, height, headers:
    {"set-cookie": <cookie>}, display_crc}`: it asks the server to render a web
    page and push the frames, the thin-client model the shim implements;
-3. per its source repeats the room query and the engine POST every 20 s (not
-   seen in the first minutes on the panel), and on leaving the mode sends
-   `DELETE vss://engine` (its HTTP helper `end()` uses the method DELETE).
+3. repeats the engine POST, each time followed by the room query: every 5 min
+   on the device (its source reads like every 20 s, but no such interval shows
+   on the panel). Neither redraws the screen once the app is in the mode. On
+   leaving the mode, i.e. its `/loading` route, it sends `DELETE vss://engine`
+   (its HTTP helper `end()` uses the method DELETE).
 
 In this mode the app no longer renders over a pushed frame and forwards touches
 to the server (`VNCT.sendTouch`, type-6 packets).
@@ -172,7 +176,7 @@ So `servePro` keeps one packet the device ACKs in flight:
   frame `pv3.FrameID` (447214003, the ID in the frame preamble). The device's
   ACKs of replies are not image ACKs and get no answer;
 - a missing ACK (15 s for a reply, a minute for a frame) drops the connection;
-- once Custom Content runs, the shim looks for a new image every 10 s while the
+- once Custom Content runs, the shim looks for a new image every 3 s while the
   link is quiet.
 
 With this the frame arrives 1.7 s after the engine start and is shown
@@ -183,6 +187,33 @@ The Session ACK, the response to the device's own hello, goes out at once and
 echoes the hello's ID (`pv3.SessionACKFor`): answered with ID 1, a heartbeat
 hello with ID 2 times out (`Control packet timeout (id=2)`) and the device drops
 the connection. The Joan 6 keeps ID 1, what VSS sent it.
+
+## Reconnects
+
+The Pro drops its connection now and then: twice in the first 40 minutes of
+Custom Content, both times shortly after touches, while the shim fetched the
+next TRMNL image in its touch handler and read nothing (not proven to be the
+cause). The app then reconnects on its own.
+
+After a reconnect the app redraws its screen (two renders as the link comes
+back), and its next engine POST may be minutes away: in the one reconnect seen,
+its first room query came after 4 min, took it back to its `/loading` route (a
+full redraw) and the engine POST followed 15 s later. Only then did the frame
+come back.
+
+So the shim keeps whether the app is in Custom Content across connections (one
+`contentServer` per bridge, set by the engine POST, cleared by DELETE) and, on a
+connection that finds the app in it:
+
+- pushes the frame in full once the hello is answered and the link is quiet;
+- pushes it in full again on the connection's first engine POST, which follows
+  the room query that redraws the screen. Later engine POSTs push nothing.
+
+A bridge that restarts knows nothing of the app and waits for its engine POST.
+
+A touch runs the TRMNL fetch in the background, so hellos and requests are
+answered while it runs. Touches that come meanwhile are ignored; the new image
+goes out at the next 3 s poll.
 
 ## Serial console
 
@@ -237,8 +268,9 @@ HTTP proxy.
 
 ## Open questions
 
-1. Does the frame stay up over hours and across the app's reconnects and
-   restarts?
+1. Does the frame stay up over hours, and does the push after a reconnect hold
+   (or does the app redraw over it before its first engine POST)? On one
+   connection it stayed up for about 20 min, through a new image.
 2. `ColStart` 340 is measured, not confirmed. A frame with content up to the
    left and right edges confirms it to the pixel.
 3. Portrait or landscape: which orientation the Pro is meant to be used in, and

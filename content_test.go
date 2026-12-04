@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"trmnl-joan-bridge/pv3"
 )
@@ -38,7 +40,7 @@ func TestContentServerAnswers(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			resp, ev := contentServer{}.answer(c.req)
+			resp, ev := (&contentServer{}).answer(c.req)
 			if resp.Status != c.status || ev != c.ev {
 				t.Errorf("status/event = %d/%d, want %d/%d", resp.Status, ev, c.status, c.ev)
 			}
@@ -52,7 +54,7 @@ func TestContentServerAnswers(t *testing.T) {
 // The app splits Set-Cookie on ", ", finds the entry starting with "sessionid"
 // and joins it with the next piece. The cookie must come back whole.
 func TestSessionCookieSurvivesTheAppsParse(t *testing.T) {
-	resp, _ := contentServer{}.answer(sessionReq(3))
+	resp, _ := (&contentServer{}).answer(sessionReq(3))
 	parts := strings.Split(resp.Header["Set-Cookie"], ", ")
 	var got string
 	for i := 0; i < len(parts); i += 2 {
@@ -66,8 +68,28 @@ func TestSessionCookieSurvivesTheAppsParse(t *testing.T) {
 	}
 }
 
+// The engine requests set what a reconnect finds: POST turns Custom Content on,
+// DELETE off, and the other requests leave it.
+func TestContentServerRemembersCustomContent(t *testing.T) {
+	app := &contentServer{}
+	for _, step := range []struct {
+		req  pv3.Request
+		want bool
+	}{
+		{roomsReq(2), false},
+		{engineReq(3, "POST"), true},
+		{roomsReq(4), true},
+		{engineReq(5, "DELETE"), false},
+	} {
+		app.answer(step.req)
+		if got := app.inContent(); got != step.want {
+			t.Errorf("after %s %s: inContent = %v, want %v", step.req.Method, step.req.URL, got, step.want)
+		}
+	}
+}
+
 func reply(req pv3.Request, id pv3.UUID) []byte {
-	resp, _ := contentServer{}.answer(req)
+	resp, _ := (&contentServer{}).answer(req)
 	return req.Reply(id, resp)
 }
 
@@ -84,10 +106,21 @@ func msg(m pv3.Message) readResult { return readResult{msg: m} }
 
 var proID = pv3.UUID{0x1a, 1, 2, 3}
 
-// runPro serves the scripted messages as a Joan 6 Pro and returns the writes.
+// hello is the Pro's hello with packet ID n, helloAck the shim's answer to it.
+func hello(n uint32) readResult { return msg(pv3.Hello{UUID: proID, ID: n}) }
+func helloAck(n uint32) []byte  { return pv3.SessionACKFor(proID, n) }
+
+// runPro serves the scripted messages as a Joan 6 Pro on a fresh bridge (the app
+// not yet in Custom Content) and returns the writes.
 func runPro(t *testing.T, fc *frameStore, s *scriptedSession) [][]byte {
 	t.Helper()
-	servePro(s, fc, &deviceStatus{}, pv3.Joan6Pro, &contentServer{}, proPacing, func() {}, "test")
+	return runProWith(t, fc, s, &contentServer{}, func() {})
+}
+
+// runProWith is runPro with the bridge's contentServer and touch handler.
+func runProWith(t *testing.T, fc *frameStore, s *scriptedSession, app *contentServer, onTouch func()) [][]byte {
+	t.Helper()
+	servePro(s, fc, &deviceStatus{}, pv3.Joan6Pro, app, proPacing, onTouch, "test")
 	return s.writes
 }
 
@@ -172,12 +205,13 @@ func TestServeProIgnoresUnawaitedAck(t *testing.T) {
 	packed := framebuffer(pv3.Joan6Pro, 0x77)
 	fc.set(packed)
 	got := runPro(t, fc, &scriptedSession{reads: []readResult{
-		msg(engineReq(4, "POST")), ackOf(4), idle, // frame out
+		hello(1), msg(engineReq(4, "POST")), ackOf(4), idle, // frame out
 		msg(roomsReq(5)), ackOf(4), // stale: the frame is still unACKed
 	}})
 	checkWrites(t, got, [][]byte{
-		reply(engineReq(4, "POST"), pv3.DefaultUUID),
-		pv3.Joan6Pro.EncodeFrame(packed, pv3.DefaultUUID),
+		helloAck(1),
+		reply(engineReq(4, "POST"), proID),
+		pv3.Joan6Pro.EncodeFrame(packed, proID),
 	})
 	if _, _, isNew := fc.load(); !isNew {
 		t.Error("a reply ACK counted as the image ACK")
@@ -188,11 +222,11 @@ func TestServeProIgnoresUnawaitedAck(t *testing.T) {
 func TestServeProDropsWithoutAck(t *testing.T) {
 	fc := &frameStore{}
 	fc.set(framebuffer(pv3.Joan6Pro, 0x77))
-	s := &scriptedSession{reads: []readResult{msg(engineReq(4, "POST")), idle, msg(roomsReq(5))}}
+	s := &scriptedSession{reads: []readResult{hello(1), msg(engineReq(4, "POST")), idle, msg(roomsReq(5))}}
 	got := runPro(t, fc, s)
-	checkWrites(t, got, [][]byte{reply(engineReq(4, "POST"), pv3.DefaultUUID)})
-	if s.ri != 2 {
-		t.Errorf("read %d messages, want 2 (returned at the missing ACK)", s.ri)
+	checkWrites(t, got, [][]byte{helloAck(1), reply(engineReq(4, "POST"), proID)})
+	if s.ri != 3 {
+		t.Errorf("read %d messages, want 3 (returned at the missing ACK)", s.ri)
 	}
 }
 
@@ -206,13 +240,14 @@ func TestServeProRepaintsOnCustomContentStart(t *testing.T) {
 	_, v, _ := fc.load()
 	fc.markSent(v)
 	got := runPro(t, fc, &scriptedSession{reads: []readResult{
-		msg(engineReq(4, "POST")), ackOf(4), idle, imageAck,
+		hello(1), msg(engineReq(4, "POST")), ackOf(4), idle, imageAck,
 		msg(engineReq(6, "POST")), ackOf(6), idle,
 	}})
 	checkWrites(t, got, [][]byte{
-		reply(engineReq(4, "POST"), pv3.DefaultUUID),
-		pv3.Joan6Pro.EncodeFrame(packed, pv3.DefaultUUID),
-		reply(engineReq(6, "POST"), pv3.DefaultUUID),
+		helloAck(1),
+		reply(engineReq(4, "POST"), proID),
+		pv3.Joan6Pro.EncodeFrame(packed, proID),
+		reply(engineReq(6, "POST"), proID),
 	})
 }
 
@@ -225,24 +260,25 @@ func TestServeProPushesNewFrameWhenIdle(t *testing.T) {
 	for i := 100000; i < 130000; i++ {
 		next[i] = 0x5A
 	}
-	wantPartial, ok := p.EncodePartial(prev, next, pv3.DefaultUUID)
+	wantPartial, ok := p.EncodePartial(prev, next, proID)
 	if !ok {
 		t.Fatal("test setup: EncodePartial returned ok=false")
 	}
 	fc := &frameStore{}
 	fc.set(prev)
 	s := &scriptedSession{reads: []readResult{
-		msg(engineReq(4, "POST")), ackOf(4), idle, imageAck, idle, imageAck,
+		hello(1), msg(engineReq(4, "POST")), ackOf(4), idle, imageAck, idle, imageAck,
 	}}
 	s.beforeRead = func(i int) {
-		if i == 4 {
+		if i == 5 {
 			fc.set(next) // lands while the link is quiet
 		}
 	}
 	got := runPro(t, fc, s)
 	checkWrites(t, got, [][]byte{
-		reply(engineReq(4, "POST"), pv3.DefaultUUID),
-		p.EncodeFrame(prev, pv3.DefaultUUID),
+		helloAck(1),
+		reply(engineReq(4, "POST"), proID),
+		p.EncodeFrame(prev, proID),
 		wantPartial,
 	})
 }
@@ -253,16 +289,90 @@ func TestServeProStopsPushingWhenContentEnds(t *testing.T) {
 	fc := &frameStore{}
 	fc.set(framebuffer(pv3.Joan6Pro, 0x77))
 	s := &scriptedSession{reads: []readResult{
-		msg(engineReq(4, "POST")), ackOf(4), idle, imageAck,
+		hello(1), msg(engineReq(4, "POST")), ackOf(4), idle, imageAck,
 		msg(engineReq(5, "DELETE")), ackOf(5), idle,
 		msg(roomsReq(6)), ackOf(6), idle,
 	}}
 	s.beforeRead = func(i int) {
-		if i == 6 {
+		if i == 7 {
 			fc.set(framebuffer(pv3.Joan6Pro, 0x11)) // a new image lands after the end
 		}
 	}
-	if n := len(runPro(t, fc, s)); n != 4 { // engine reply, frame, end reply, room reply
-		t.Fatalf("writes = %d, want 4 (no second frame after the end)", n)
+	if n := len(runPro(t, fc, s)); n != 5 { // hello ACK, engine reply, frame, end reply, room reply
+		t.Fatalf("writes = %d, want 5 (no second frame after the end)", n)
+	}
+}
+
+// A reconnect that finds the app in Custom Content gets the frame in full once
+// the hello is in and the link is quiet, delivered or not: the app redrew its
+// screen when the link came back. The first engine POST of the connection
+// pushes it once more (on the device the room query before it redraws the
+// screen); later ones push nothing.
+func TestServeProRepushesAfterReconnect(t *testing.T) {
+	fc := &frameStore{}
+	packed := framebuffer(pv3.Joan6Pro, 0x77)
+	fc.set(packed)
+	_, v, _ := fc.load()
+	fc.markSent(v) // delivered on the connection before
+	app := &contentServer{}
+	app.answer(engineReq(9, "POST"))
+	got := runProWith(t, fc, &scriptedSession{reads: []readResult{
+		idle,     // before the hello: no frame, the device is not known yet
+		hello(1), //
+		idle,     // quiet: the frame goes out
+		imageAck,
+		msg(roomsReq(3)), ackOf(3), idle, // no frame: the app is not yet back on its loading screen
+		msg(engineReq(4, "POST")), ackOf(4), idle, // the frame again
+		imageAck,
+		msg(engineReq(5, "POST")), ackOf(5), idle, // nothing
+	}}, app, func() {})
+	full := pv3.Joan6Pro.EncodeFrame(packed, proID)
+	checkWrites(t, got, [][]byte{
+		helloAck(1),
+		full,
+		reply(roomsReq(3), proID),
+		reply(engineReq(4, "POST"), proID),
+		full,
+		reply(engineReq(5, "POST"), proID),
+	})
+}
+
+// A fresh bridge does not know the app's mode: it pushes nothing after the
+// hello and waits for the engine POST.
+func TestServeProWaitsForCustomContentOnAFreshBridge(t *testing.T) {
+	fc := &frameStore{}
+	fc.set(framebuffer(pv3.Joan6Pro, 0x77))
+	got := runPro(t, fc, &scriptedSession{reads: []readResult{hello(1), idle, idle}})
+	checkWrites(t, got, [][]byte{helloAck(1)})
+}
+
+// A touch's refresh runs in the background: while it is still fetching, the
+// next hello is answered at once, and a second touch starts no second refresh.
+func TestServeProTouchDoesNotBlock(t *testing.T) {
+	var calls atomic.Int32
+	entered, release := make(chan struct{}, 2), make(chan struct{})
+	onTouch := func() {
+		calls.Add(1)
+		entered <- struct{}{}
+		<-release // the TRMNL fetch, still running
+	}
+	fc := &frameStore{}
+	fc.set(framebuffer(pv3.Joan6Pro, 0x77))
+	got := runProWith(t, fc, &scriptedSession{reads: []readResult{
+		hello(1),
+		msg(pv3.Touch{X: 100, Y: 200}),
+		msg(pv3.Touch{X: 110, Y: 210}),
+		hello(2),
+	}}, &contentServer{}, onTouch)
+	checkWrites(t, got, [][]byte{helloAck(1), helloAck(2)})
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the touch did not start a refresh")
+	}
+	close(release)
+	if n := calls.Load(); n != 1 {
+		t.Errorf("refreshes = %d, want 1 (the second touch came while the first ran)", n)
 	}
 }

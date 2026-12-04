@@ -3,6 +3,7 @@ package main
 import (
 	"net/url"
 	"strings"
+	"sync/atomic"
 
 	"trmnl-joan-bridge/pv3"
 )
@@ -15,13 +16,19 @@ import (
 //     switches it to Custom Content: it stays on its Loading screen.
 //  2. It fetches a session cookie: POST …/session/, taking a sessionid entry
 //     from Set-Cookie.
-//  3. It asks the server to render for it: POST vss://engine, per its source
-//     repeated about every 20 s, and DELETE vss://engine (its HTTP helper
-//     end()) when it leaves the mode.
+//  3. It asks the server to render for it: POST vss://engine, repeated (every
+//     5 min on the device, each time followed by a room query), and DELETE
+//     vss://engine (its HTTP helper end()) when it leaves the mode.
 //
 // Every other request gets a 404. The shim proxies nothing, so no request (they
 // carry the app's tokens) ever leaves the connection.
-type contentServer struct{}
+//
+// One contentServer serves all of a bridge's connections: it remembers whether
+// the app was in Custom Content, which a reconnect does not tell (the app sends
+// its next engine request on its own schedule, minutes later).
+type contentServer struct {
+	active atomic.Bool // the app's last engine request was a POST
+}
 
 // contentEvent is what answering a request means for the screen.
 type contentEvent int
@@ -40,13 +47,15 @@ const engineURL = "vss://engine"
 const sessionCookie = "sessionid=trmnl-joan-bridge; expires=Fri, 01 Jan 2038 00:00:00 GMT; Path=/"
 
 // answer returns the reply to req and what it means for the screen.
-func (contentServer) answer(req pv3.Request) (pv3.Response, contentEvent) {
+func (c *contentServer) answer(req pv3.Request) (pv3.Response, contentEvent) {
 	if req.URL == engineURL {
 		ok := pv3.Response{Status: 200, ContentType: "text/plain"}
 		switch req.Method {
 		case "POST":
+			c.active.Store(true)
 			return ok, contentStarted
 		case "DELETE":
+			c.active.Store(false)
 			return ok, contentEnded
 		}
 		return ok, contentNone
@@ -63,6 +72,9 @@ func (contentServer) answer(req pv3.Request) (pv3.Response, contentEvent) {
 	}
 	return jsonResponse(404, `{"detail":"Not served by trmnl-joan-bridge.","code":"not_found"}`), contentNone
 }
+
+// inContent reports whether the app was in Custom Content when last heard.
+func (c *contentServer) inContent() bool { return c.active.Load() }
 
 func jsonResponse(status int, body string) pv3.Response {
 	return pv3.Response{Status: status, ContentType: "application/json", Body: []byte(body)}

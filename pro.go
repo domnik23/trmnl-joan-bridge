@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"log"
+	"sync/atomic"
 	"time"
 
 	"trmnl-joan-bridge/pv3"
@@ -12,7 +13,7 @@ import (
 // proTiming paces a Joan 6 Pro connection; see servePro.
 type proTiming struct {
 	settle   time.Duration // the link quiet this long before a frame goes out
-	poll     time.Duration // idle wake-up, once Custom Content runs, to look for a new frame
+	poll     time.Duration // idle wake-up, while Custom Content runs, to look for a new frame
 	replyAck time.Duration // the device ACKs a CBOR reply within this
 	frameAck time.Duration // and a frame within this
 	silence  time.Duration // nothing from the device this long: drop the connection
@@ -20,7 +21,7 @@ type proTiming struct {
 
 var proPacing = proTiming{
 	settle:   1500 * time.Millisecond,
-	poll:     10 * time.Second,
+	poll:     3 * time.Second,
 	replyAck: 15 * time.Second,
 	frameAck: time.Minute, // ACKed after 3 s at boot; the app shares the link
 	silence:  5 * time.Minute,
@@ -37,10 +38,15 @@ type inFlight struct {
 
 // servePro serves a Joan 6 Pro. Its firmware runs the Joan app, and the app paints
 // its own screen over any frame until it is in Custom Content mode. app answers
-// the app's Requests so that it gets there, and frames go out only once it has
-// (POST vss://engine): then the current frame is pushed in full, delivered or
-// not, and new ones follow as partials or full frames as for the Joan 6. DELETE
-// vss://engine stops the pushing.
+// the app's Requests so that it gets there, and frames go out only while it is
+// (from POST vss://engine to DELETE vss://engine); new ones follow as partials or
+// full frames as for the Joan 6. The current frame is pushed in full, delivered
+// or not, whenever the app may have painted over it: on the first engine POST of
+// each connection, and right after the hello of a connection that finds the app
+// already in Custom Content (a reconnect: the app redraws its screen when the
+// link comes back, and its next engine POST may be minutes away; on the device
+// the first room query after a reconnect redraws it once more, which the engine
+// POST that follows repaints).
 //
 // The Pro takes one packet at a time. A frame that arrives while it is still
 // handing a CBOR reply to the app stalls its receiver: it waits 10 s, frees both
@@ -53,19 +59,29 @@ type inFlight struct {
 // once and echoes the hello's ID: the Pro keeps its connection open and numbers
 // its heartbeats, and drops a connection whose hello gets another ID.
 //
+// A touch runs onTouch (the TRMNL refresh, which can take a while) in the
+// background, so that the hellos and the app's requests are still answered in
+// time; touches that come while it runs are ignored. The new image goes out at
+// the next poll.
+//
 // Returns when the device disconnects, an awaited ACK does not come, or the
 // device is silent for t.silence.
 func servePro(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, app *contentServer, t proTiming, onTouch func(), remote string) {
 	id, known := pv3.DefaultUUID, false
+	showing := app.inContent()
 	var (
-		lastDisplayed []byte // what the device shows, per its last image ACK
-		showing       bool   // the app runs Custom Content: a pushed frame stays
-		repaint       bool   // push the current frame even if delivered: the app painted over it
+		lastDisplayed []byte    // what the device shows, per its last image ACK
+		repaint       = showing // push the current frame even if delivered: the app painted over it
+		started       bool      // this connection has seen the app's engine POST
 		queue         []pv3.Request
 		wait          *inFlight // the packet awaiting its ACK, if any
 		quiet         bool      // nothing has arrived for t.settle or longer
 		lastHeard     = time.Now()
+		refreshing    atomic.Bool // a touch's onTouch is running
 	)
+	if showing {
+		log.Printf("[%s] the Joan app was in Custom Content: pushing the frame once the link is quiet", remote)
+	}
 
 	for {
 		timeout := t.silence
@@ -127,8 +143,15 @@ func servePro(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, app 
 				}
 				wait = nil
 			case pv3.Touch:
+				if !refreshing.CompareAndSwap(false, true) {
+					log.Printf("[%s] touch (%d,%d) ignored: the playlist is already advancing", remote, m.X, m.Y)
+					break
+				}
 				log.Printf("[%s] touch (%d,%d) → advancing playlist", remote, m.X, m.Y)
-				onTouch()
+				go func() {
+					defer refreshing.Store(false)
+					onTouch()
+				}()
 			case pv3.Unknown:
 				log.Printf("[%s] unrecognised message, type %d (%d bytes)", remote, m.Type, m.Len)
 			}
@@ -149,8 +172,8 @@ func servePro(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, app 
 			log.Printf("[%s] app %s %s → %d", remote, req.Method, logURL(req.URL), resp.Status)
 			wait = &inFlight{id: req.ID, what: "reply to " + req.Method + " " + logURL(req.URL), deadline: time.Now().Add(t.replyAck)}
 			switch {
-			case ev == contentStarted && !showing:
-				showing, repaint, lastDisplayed = true, true, nil
+			case ev == contentStarted && (!showing || !started):
+				showing, started, repaint, lastDisplayed = true, true, true, nil
 				log.Printf("[%s] Joan app started Custom Content: pushing the frame once the link is quiet", remote)
 			case ev == contentEnded && showing:
 				showing = false
@@ -158,7 +181,9 @@ func servePro(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, app 
 			}
 			continue
 		}
-		if !showing || !quiet {
+		// A frame goes out on a quiet link and only after a hello, addressed to the
+		// device's own UUID, the way the Pro was seen to take frames.
+		if !showing || !quiet || !known {
 			continue
 		}
 

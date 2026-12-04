@@ -83,7 +83,7 @@ func TestHandleConnDropsTLSHandshake(t *testing.T) {
 	fc.set(framebuffer(pv3.Joan6, 0x77))
 	done := make(chan struct{})
 	go func() {
-		handleConn(shim, fc, &deviceStatus{}, nil, pv3.Joan6, dir)
+		handleConn(shim, fc, &deviceStatus{}, nil, pv3.Joan6, nil, dir)
 		close(done)
 	}()
 

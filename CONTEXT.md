@@ -43,7 +43,9 @@ The Joan app's mode in which it leaves the screen to frames the server pushes
 (the thin-client model the shim serves). The app enters it when its room query
 says so, then asks the server to render for it (`vss://engine`). Until then the
 app paints its own screen over any **Frame**, so on a Joan 6 Pro the shim pushes
-nothing before the app has started Custom Content. The Joan 6 Pro takes one
+nothing before the app has started Custom Content. The mode outlasts a
+connection: when the Pro reconnects, the shim pushes the Frame again without
+waiting for the app's next engine request. The Joan 6 Pro takes one
 acknowledged packet at a time, so replies and Frames go out one after the other,
 each once the one before is acknowledged.
 
