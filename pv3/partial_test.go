@@ -8,16 +8,14 @@ import (
 	lz4 "github.com/pierrec/lz4/v4"
 )
 
-const fbSize = PanelW * PanelH / 2
-
 // paintRegion sets the packed bytes of fb that back the panel rectangle (x,y,w,h)
 // to a varied non-zero pattern, using the same scan-start column mapping as the
 // encoder, so EncodePartial recovers exactly this rectangle.
-func paintRegion(fb []byte, x, y, w, h int) {
-	rowBytes := PanelW / 2
+func paintRegion(p Panel, fb []byte, x, y, w, h int) {
+	rowBytes := p.W / 2
 	for r := 0; r < h; r++ {
 		for cb := 0; cb < w/2; cb++ {
-			pc := (x/2 + cb - colStartByteOffset + rowBytes) % rowBytes
+			pc := (x/2 + cb - p.ColStart/2 + rowBytes) % rowBytes
 			fb[(y+r)*rowBytes+pc] = byte(0x10 + (r+cb)%200)
 		}
 	}
@@ -25,12 +23,12 @@ func paintRegion(fb []byte, x, y, w, h int) {
 
 // extractRegion reads region (x,y,w,h) out of a packed framebuffer the same way
 // the encoder does — the reference the decoded frame must reproduce.
-func extractRegion(fb []byte, x, y, w, h int) []byte {
-	rowBytes := PanelW / 2
+func extractRegion(p Panel, fb []byte, x, y, w, h int) []byte {
+	rowBytes := p.W / 2
 	out := make([]byte, w*h/2)
 	for r := 0; r < h; r++ {
 		for cb := 0; cb < w/2; cb++ {
-			pc := (x/2 + cb - colStartByteOffset + rowBytes) % rowBytes
+			pc := (x/2 + cb - p.ColStart/2 + rowBytes) % rowBytes
 			out[r*(w/2)+cb] = fb[(y+r)*rowBytes+pc]
 		}
 	}
@@ -38,13 +36,20 @@ func extractRegion(fb []byte, x, y, w, h int) []byte {
 }
 
 func TestEncodePartialRoundTrip(t *testing.T) {
+	for _, p := range Panels {
+		t.Run(p.Name, func(t *testing.T) { testEncodePartialRoundTrip(t, p) })
+	}
+}
+
+func testEncodePartialRoundTrip(t *testing.T, p Panel) {
 	const x, y, w, h = 256, 120, 256, 200 // even x/w; w*h/2 = 25600 > preHdrRawSz
+	fbSize := p.W * p.H / 2
 	prev := make([]byte, fbSize)
 	next := make([]byte, fbSize)
 	copy(next, prev)
-	paintRegion(next, x, y, w, h)
+	paintRegion(p, next, x, y, w, h)
 
-	frame, ok := EncodePartial(prev, next)
+	frame, ok := p.EncodePartial(prev, next, DefaultUUID)
 	if !ok {
 		t.Fatal("EncodePartial returned ok=false for a valid mid-size change")
 	}
@@ -130,7 +135,7 @@ func TestEncodePartialRoundTrip(t *testing.T) {
 	}
 
 	region := append(append([]byte(nil), blockData...), tail...)
-	want := extractRegion(next, x, y, w, h)
+	want := extractRegion(p, next, x, y, w, h)
 	if len(region) != len(want) {
 		t.Fatalf("reassembled region %d bytes, want %d", len(region), len(want))
 	}
@@ -142,10 +147,12 @@ func TestEncodePartialRoundTrip(t *testing.T) {
 }
 
 func TestEncodePartialFallbacks(t *testing.T) {
+	p := Joan6
+	fbSize := p.W * p.H / 2
 	fb := make([]byte, fbSize)
 
 	// No change → ok=false.
-	if _, ok := EncodePartial(fb, fb); ok {
+	if _, ok := p.EncodePartial(fb, fb, DefaultUUID); ok {
 		t.Error("expected ok=false when nothing changed")
 	}
 
@@ -154,12 +161,12 @@ func TestEncodePartialFallbacks(t *testing.T) {
 	for i := range big {
 		big[i] = 0xFF
 	}
-	if _, ok := EncodePartial(fb, big); ok {
+	if _, ok := p.EncodePartial(fb, big, DefaultUUID); ok {
 		t.Error("expected ok=false for a whole-screen change")
 	}
 
 	// Wrong size → ok=false.
-	if _, ok := EncodePartial(fb[:10], big); ok {
+	if _, ok := p.EncodePartial(fb[:10], big, DefaultUUID); ok {
 		t.Error("expected ok=false for mismatched framebuffer size")
 	}
 }

@@ -39,3 +39,19 @@ the binary; not present on the image's filesystem).
 
 - The body schemas for types 6, 7, 8, 10, 11, 12. Type 10's stateful sequence
   is documented in `proto-package.md`.
+
+## Seen since
+
+The type a packet carries is the `Type` field of its 36-byte DataHeader (see
+[pv3-frame-format.md](pv3-frame-format.md)). The **Joan 6 Pro** sends **type 12**
+(CBOR) packets: requests from the on-device Joan app asking the server to make
+HTTP calls for it, e.g. to the Joan cloud's room API. After the DataHeader a type-12
+packet has a 12-byte CBOR header, `[AppID:u32][Flags:u32][Length:u32]`, then the
+CBOR. The server answers in the same layout: a type-12 packet with the request's
+packet ID, the request's AppID, Flags 0 and a CBOR map `{url, type, status,
+header, body}` (from the public VSS gateway's `packet.CBOR` and
+`ac.createCBORPacket`). The shim decodes them (`pv3.Request`) and, for the Joan 6
+Pro, answers them with `Request.Reply`. The device acknowledges each reply with a
+**type 1** packet carrying the reply's ID, as it acknowledges a frame with the
+frame's ID (`pv3.ImageAck.ID`), and a frame must not follow a reply before that
+acknowledgement. See [joan-6-pro.md](joan-6-pro.md).

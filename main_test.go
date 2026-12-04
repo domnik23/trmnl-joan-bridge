@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -12,28 +15,28 @@ import (
 
 func TestFrameStoreNewFrameIsNew(t *testing.T) {
 	fs := &frameStore{}
-	if _, full, _, isNew := fs.load(); full != nil || isNew {
-		t.Fatalf("empty store: full=%v isNew=%v, want nil/false", full, isNew)
+	if packed, _, isNew := fs.load(); packed != nil || isNew {
+		t.Fatalf("empty store: packed=%v isNew=%v, want nil/false", packed, isNew)
 	}
-	fs.set(nil, []byte("a"))
-	_, full, v, isNew := fs.load()
-	if string(full) != "a" || !isNew {
-		t.Fatalf("after set: full=%q isNew=%v, want \"a\"/true", full, isNew)
+	fs.set([]byte("a"))
+	packed, v, isNew := fs.load()
+	if string(packed) != "a" || !isNew {
+		t.Fatalf("after set: packed=%q isNew=%v, want \"a\"/true", packed, isNew)
 	}
 	fs.markSent(v)
-	if _, _, _, isNew := fs.load(); isNew {
+	if _, _, isNew := fs.load(); isNew {
 		t.Fatal("after markSent: isNew=true, want false")
 	}
 }
 
 func TestFrameStoreSetAfterSentIsNewAgain(t *testing.T) {
 	fs := &frameStore{}
-	fs.set(nil, []byte("a"))
-	_, _, v, _ := fs.load()
+	fs.set([]byte("a"))
+	_, v, _ := fs.load()
 	fs.markSent(v)
-	fs.set(nil, []byte("b"))
-	if _, full, _, isNew := fs.load(); string(full) != "b" || !isNew {
-		t.Fatalf("new frame after sent: full=%q isNew=%v, want \"b\"/true", full, isNew)
+	fs.set([]byte("b"))
+	if packed, _, isNew := fs.load(); string(packed) != "b" || !isNew {
+		t.Fatalf("new frame after sent: packed=%q isNew=%v, want \"b\"/true", packed, isNew)
 	}
 }
 
@@ -41,25 +44,30 @@ func TestFrameStoreSetAfterSentIsNewAgain(t *testing.T) {
 // markSent: marking the peeked version sent must NOT swallow the newer frame.
 func TestFrameStoreMarkSentDoesNotSwallowNewerFrame(t *testing.T) {
 	fs := &frameStore{}
-	fs.set(nil, []byte("a"))
-	_, _, vA, _ := fs.load() // peek version A
-	fs.set(nil, []byte("b")) // newer frame lands before we mark A sent
-	fs.markSent(vA)          // mark only A delivered
-	if _, full, _, isNew := fs.load(); string(full) != "b" || !isNew {
-		t.Fatalf("after markSent(A): full=%q isNew=%v, want \"b\"/true (B still unsent)", full, isNew)
+	fs.set([]byte("a"))
+	_, vA, _ := fs.load() // peek version A
+	fs.set([]byte("b"))   // newer frame lands before we mark A sent
+	fs.markSent(vA)       // mark only A delivered
+	if packed, _, isNew := fs.load(); string(packed) != "b" || !isNew {
+		t.Fatalf("after markSent(A): packed=%q isNew=%v, want \"b\"/true (B still unsent)", packed, isNew)
 	}
 }
 
 func TestFrameStoreMarkSentNeverRollsBack(t *testing.T) {
 	fs := &frameStore{}
-	fs.set(nil, []byte("a")) // v1
-	fs.set(nil, []byte("b")) // v2
-	_, _, v2, _ := fs.load()
+	fs.set([]byte("a")) // v1
+	fs.set([]byte("b")) // v2
+	_, v2, _ := fs.load()
 	fs.markSent(v2)
 	fs.markSent(v2 - 1) // stale, lower — must be a no-op
-	if _, _, _, isNew := fs.load(); isNew {
+	if _, _, isNew := fs.load(); isNew {
 		t.Fatal("stale markSent rolled back sent; isNew=true, want false")
 	}
+}
+
+// framebuffer returns a packed framebuffer for panel p filled with v.
+func framebuffer(p pv3.Panel, v byte) []byte {
+	return bytes.Repeat([]byte{v}, p.W*p.H/2)
 }
 
 // scriptedSession is a test session: it returns queued read results (then io.EOF
@@ -97,52 +105,102 @@ func (s *scriptedSession) write(p []byte) error {
 
 func TestServePushesNewFrame(t *testing.T) {
 	fc := &frameStore{}
-	fc.set(nil, []byte("FRAME"))
+	packed := framebuffer(pv3.Joan6, 0x77)
+	fc.set(packed)
 	s := &scriptedSession{reads: []readResult{{msg: pv3.Hello{}}, {msg: pv3.ImageAck{}}}}
-	serve(s, fc, &deviceStatus{}, func() {}, "test")
+	serve(s, fc, &deviceStatus{}, pv3.Joan6, func() {}, "test")
 
 	if len(s.writes) != 2 {
 		t.Fatalf("writes = %d, want 2 (ACK + frame)", len(s.writes))
 	}
-	if !bytes.Equal(s.writes[0], pv3.SessionACK) {
+	if !bytes.Equal(s.writes[0], pv3.SessionACK(pv3.DefaultUUID)) {
 		t.Error("first write is not the SessionACK")
 	}
-	if string(s.writes[1]) != "FRAME" {
-		t.Errorf("second write = %q, want FRAME (full on first push)", s.writes[1])
+	if !bytes.Equal(s.writes[1], pv3.Joan6.EncodeFrame(packed, pv3.DefaultUUID)) {
+		t.Errorf("second write (%d bytes) is not the full frame (full on first push)", len(s.writes[1]))
 	}
-	if _, _, _, isNew := fc.load(); isNew {
+	if _, _, isNew := fc.load(); isNew {
 		t.Error("frame still marked new after push + image ACK")
+	}
+}
+
+// A hello names the device; the ACK and the frame are addressed to it, and the
+// frame is encoded for the configured panel.
+func TestServeAddressesDeviceFromHello(t *testing.T) {
+	id := pv3.UUID{0x1a, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x37}
+	fc := &frameStore{}
+	packed := framebuffer(pv3.Joan6Pro, 0x77)
+	fc.set(packed)
+	s := &scriptedSession{reads: []readResult{{msg: pv3.Hello{UUID: id}}, {msg: pv3.ImageAck{}}}}
+	serve(s, fc, &deviceStatus{}, pv3.Joan6Pro, func() {}, "test")
+
+	if len(s.writes) != 2 {
+		t.Fatalf("writes = %d, want 2 (ACK + frame)", len(s.writes))
+	}
+	if !bytes.Equal(s.writes[0], pv3.SessionACK(id)) {
+		t.Error("ACK is not addressed to the device from the hello")
+	}
+	if !bytes.Equal(s.writes[1], pv3.Joan6Pro.EncodeFrame(packed, id)) {
+		t.Error("frame is not the Joan 6 Pro frame addressed to the device")
+	}
+}
+
+// A push the device never confirms is not delivered: the next connection
+// pushes it again instead of only ACKing.
+func TestServeRetriesUnconfirmedPush(t *testing.T) {
+	fc := &frameStore{}
+	fc.set(framebuffer(pv3.Joan6, 0x77))
+	s := &scriptedSession{reads: []readResult{{msg: pv3.Hello{}}}} // then EOF: no image ACK
+	serve(s, fc, &deviceStatus{}, pv3.Joan6, func() {}, "test")
+	if _, _, isNew := fc.load(); !isNew {
+		t.Fatal("unconfirmed push marked the image delivered")
+	}
+
+	s = &scriptedSession{reads: []readResult{{msg: pv3.Hello{}}, {msg: pv3.ImageAck{}}}}
+	serve(s, fc, &deviceStatus{}, pv3.Joan6, func() {}, "test")
+	if len(s.writes) != 2 {
+		t.Fatalf("reconnect writes = %d, want 2 (ACK + the frame again)", len(s.writes))
+	}
+}
+
+// A Request from the on-device Joan app gets no reply: no ACK, no frame.
+func TestServeLeavesRequestUnanswered(t *testing.T) {
+	fc := &frameStore{}
+	fc.set(framebuffer(pv3.Joan6Pro, 0x77))
+	s := &scriptedSession{reads: []readResult{{msg: pv3.Request{Len: 675}}}}
+	serve(s, fc, &deviceStatus{}, pv3.Joan6Pro, func() {}, "test")
+	if len(s.writes) != 0 {
+		t.Fatalf("writes = %d, want 0 (a Request is not answered)", len(s.writes))
 	}
 }
 
 // With a confirmed baseline, the next image is pushed as a partial (the
 // EncodePartial diff), not a full frame.
 func TestServePushesPartialAgainstBaseline(t *testing.T) {
-	const fbSize = pv3.PanelW * pv3.PanelH / 2
-	prev := make([]byte, fbSize)
-	next := make([]byte, fbSize)
-	copy(next, prev)
+	p := pv3.Joan6
+	prev := framebuffer(p, 0)
+	next := framebuffer(p, 0)
 	for i := 100000; i < 130000; i++ { // a sizable contiguous change → a valid partial
 		next[i] = 0x5A
 	}
-	fullPrev := pv3.EncodeFramePacked(prev)
-	wantPartial, ok := pv3.EncodePartial(prev, next)
+	fullPrev := p.EncodeFrame(prev, pv3.DefaultUUID)
+	wantPartial, ok := p.EncodePartial(prev, next, pv3.DefaultUUID)
 	if !ok {
 		t.Fatal("test setup: EncodePartial returned ok=false")
 	}
 
 	fc := &frameStore{}
-	fc.set(prev, fullPrev)
+	fc.set(prev)
 	s := &scriptedSession{reads: []readResult{
 		{msg: pv3.Hello{}}, {msg: pv3.ImageAck{}}, // push full(prev) → baseline
 		{msg: pv3.Hello{}}, {msg: pv3.ImageAck{}}, // push partial(next)
 	}}
 	s.beforeRead = func(i int) {
 		if i == 2 { // a new frame lands before the second hello
-			fc.set(next, pv3.EncodeFramePacked(next))
+			fc.set(next)
 		}
 	}
-	serve(s, fc, &deviceStatus{}, func() {}, "test")
+	serve(s, fc, &deviceStatus{}, p, func() {}, "test")
 
 	if len(s.writes) != 4 {
 		t.Fatalf("writes = %d, want 4 (ACK+full, ACK+partial)", len(s.writes))
@@ -160,11 +218,11 @@ func TestServePushesPartialAgainstBaseline(t *testing.T) {
 
 func TestServeAckOnlyWhenUnchanged(t *testing.T) {
 	fc := &frameStore{}
-	fc.set(nil, []byte("FRAME"))
-	_, _, v, _ := fc.load()
+	fc.set(framebuffer(pv3.Joan6, 0x77))
+	_, v, _ := fc.load()
 	fc.markSent(v) // already delivered
 	s := &scriptedSession{reads: []readResult{{msg: pv3.Hello{}}}}
-	serve(s, fc, &deviceStatus{}, func() {}, "test")
+	serve(s, fc, &deviceStatus{}, pv3.Joan6, func() {}, "test")
 
 	if len(s.writes) != 1 {
 		t.Fatalf("writes = %d, want 1 (ACK only, frame unchanged)", len(s.writes))
@@ -173,10 +231,10 @@ func TestServeAckOnlyWhenUnchanged(t *testing.T) {
 
 func TestServeTouchAdvances(t *testing.T) {
 	fc := &frameStore{}
-	fc.set(nil, []byte("FRAME"))
+	fc.set(framebuffer(pv3.Joan6, 0x77))
 	touched := 0
 	s := &scriptedSession{reads: []readResult{{msg: pv3.Touch{X: 1, Y: 2}}, {msg: pv3.ImageAck{}}}}
-	serve(s, fc, &deviceStatus{}, func() { touched++ }, "test")
+	serve(s, fc, &deviceStatus{}, pv3.Joan6, func() { touched++ }, "test")
 
 	if touched != 1 {
 		t.Fatalf("onTouch called %d times, want 1", touched)
@@ -185,13 +243,13 @@ func TestServeTouchAdvances(t *testing.T) {
 
 func TestServeRecordsTelemetry(t *testing.T) {
 	fc := &frameStore{}
-	fc.set(nil, []byte("FRAME"))
+	fc.set(framebuffer(pv3.Joan6, 0x77))
 	st := &deviceStatus{}
 	s := &scriptedSession{reads: []readResult{
 		{msg: pv3.Hello{Telemetry: &pv3.Telemetry{VoltageMv: 3676, RSSIMag: 54, BatteryPct: 20}}},
 		{msg: pv3.ImageAck{}},
 	}}
-	serve(s, fc, st, func() {}, "test")
+	serve(s, fc, st, pv3.Joan6, func() {}, "test")
 
 	h := http.Header{}
 	st.setHeaders(h)
@@ -228,5 +286,26 @@ func TestDeviceStatusDropsImplausible(t *testing.T) {
 	st.setHeaders(h)
 	if len(h) != 0 {
 		t.Errorf("implausible telemetry forwarded: %v", h)
+	}
+}
+
+// A read that times out on a quiet link is errIdle and consumes nothing: the
+// next message still reads whole.
+func TestNetSessionIdleKeepsStream(t *testing.T) {
+	dev, shim := net.Pipe()
+	defer dev.Close()
+	defer shim.Close()
+	s := &netSession{conn: shim, r: bufio.NewReader(shim)}
+
+	if _, err := s.read(10 * time.Millisecond); !errors.Is(err, errIdle) {
+		t.Fatalf("quiet read: err = %v, want errIdle", err)
+	}
+	go dev.Write(pv3.SessionACKFor(pv3.DefaultUUID, 7)) // a type-1 packet: reads as an ACK
+	m, err := s.read(time.Second)
+	if err != nil {
+		t.Fatalf("read after idle: %v", err)
+	}
+	if ack, ok := m.(pv3.ImageAck); !ok || ack.ID != 7 {
+		t.Errorf("got %#v, want ImageAck{ID: 7}", m)
 	}
 }

@@ -6,10 +6,18 @@ telemetry — battery, signal, temperature, filesystem — as a key-value list.
 
 ## Body layout
 
-After the 20-byte outer header, the body is a flat list of `[key:u32][value:u32]`
-little-endian pairs starting at **body offset `0x34`**, terminated by a key of
-`0xffffffff` followed by a 4-byte CRC32 trailer. The 456- and 532-byte hello
-variants share this layout; the 532-byte one just appends extra keys.
+After the 20-byte outer header, the body is the hello packet: the 36-byte
+DataHeader (priority, the device UUID at bytes 4..20, packet type 3 at 20, ID,
+length), then a flat list of `[key:u32][value:u32]` little-endian pairs from key
+0, terminated by a key of `0xffffffff` followed by a 4-byte CRC32 trailer. The
+shim starts reading at **body offset `0x34`** (key 2), skipping keys 0 and 1. The
+456- and 532-byte hello variants share this layout; the 532-byte one just appends
+extra keys.
+
+The **Joan 6 Pro** sends the same packet LZ4-compressed (outer header
+compression word = 1): an ImageHeader with no blocks, a 4-byte prefix, then one
+LZ4 block that inflates to the 748-byte packet. Inflated, it parses exactly like
+the Joan 6 body. See [joan-6-pro.md](joan-6-pro.md).
 
 Parse **by key, not by fixed offset** — keys are sparse (14, 1c, 21 … are absent)
 but always appear in ascending order.

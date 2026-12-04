@@ -2,8 +2,11 @@
 
 ## Transport
 
-- **TCP, plaintext.** No TLS on the firmware we have (4.12.2775). First byte of every
-  device-initiated frame is `0x03`, never `0x16` (TLS ClientHello).
+- **TCP, plaintext.** No TLS on the firmware we have (Joan 6 4.12.2775, Joan 6 Pro
+  build 4603). First byte of every device-initiated frame is `0x03`, never `0x16`
+  (TLS ClientHello); the shim logs and drops a connection that opens with `0x16`.
+- The Joan 6 Pro sends its hello **compressed**: the third header word is `1`
+  (as in server→device messages), not `0`. See [joan-6-pro.md](joan-6-pro.md).
 - The device dials whatever IP:port is configured via the desktop **Visionect
   Configurator** under *Advanced connectivity → Server IP / Server port*. The
   Configurator's UI default port is `11113`, but we set it to `11112` to match our

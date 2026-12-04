@@ -23,5 +23,7 @@ COPY --from=build /trmnl-joan-bridge /trmnl-joan-bridge
 EXPOSE 11112
 
 # Required: TRMNL_SERVER, DEVICE_ID, ACCESS_TOKEN
-# Optional: REFRESH_INTERVAL (default 60s), LISTEN_ADDR (default :11112)
+# Optional: REFRESH_INTERVAL (default 60s), LISTEN_ADDR (default :11112),
+#           MODEL (joan6 default, or joan6pro),
+#           CAPTURE_DIR (hex-dump every device connection; mount a volume there)
 ENTRYPOINT ["/trmnl-joan-bridge"]
