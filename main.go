@@ -37,6 +37,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"trmnl-joan-bridge/pv3"
@@ -176,6 +177,13 @@ var errIdle = errors.New("no message within the timeout")
 // messageTimeout bounds reading the rest of a message once its first byte came.
 const messageTimeout = 30 * time.Second
 
+// writeTimeout bounds writing one packet. A full frame is a few hundred KB, which
+// a device on a live link takes in seconds; a link that died mid-write (the
+// panel's Wi-Fi dropped, or a peer that stopped reading) fails the write instead
+// of holding the connection's goroutine and frame until the kernel gives up. A
+// variable so tests can shorten it.
+var writeTimeout = time.Minute
+
 // netSession adapts a net.Conn to session: it waits up to the timeout serve asks
 // for until a message begins, then decodes one framed PV3 message. Waiting with
 // Peek consumes nothing, so a timeout never leaves half a message read.
@@ -197,6 +205,7 @@ func (s *netSession) read(timeout time.Duration) (pv3.Message, error) {
 }
 
 func (s *netSession) write(p []byte) error {
+	s.conn.SetWriteDeadline(time.Now().Add(writeTimeout))
 	_, err := s.conn.Write(p)
 	return err
 }
@@ -357,7 +366,8 @@ type trmnlClient struct {
 	server   string
 	deviceID string
 	token    string
-	fallback time.Duration
+	fallback time.Duration // the configured poll interval, while TRMNL gives no refresh_rate
+	rate     atomic.Int64  // TRMNL's last refresh_rate as a time.Duration, 0 if it gave none
 	status   *deviceStatus
 	panel    pv3.Panel // the panel images are sized and packed for
 }
@@ -365,6 +375,32 @@ type trmnlClient struct {
 type displayResponse struct {
 	ImageURL    string `json:"image_url"`
 	RefreshRate int    `json:"refresh_rate"` // seconds; 0 means use fallback
+}
+
+// maxRefresh caps the refresh_rate TRMNL may set, so that a huge value neither
+// stops the polling for days nor overflows time.Duration.
+const maxRefresh = 24 * time.Hour
+
+// refreshRate converts TRMNL's refresh_rate in seconds to a duration, capped at
+// maxRefresh; 0 for none (0 or negative).
+func refreshRate(seconds int) time.Duration {
+	switch {
+	case seconds <= 0:
+		return 0
+	case seconds >= int(maxRefresh/time.Second):
+		return maxRefresh
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+// interval is the poll cadence: TRMNL's last refresh_rate, or the configured
+// fallback while it gave none; at least a second.
+func (tc *trmnlClient) interval() time.Duration {
+	d := time.Duration(tc.rate.Load())
+	if d <= 0 {
+		d = tc.fallback
+	}
+	return max(d, time.Second)
 }
 
 func (tc *trmnlClient) refresh(fc *frameStore) error {
@@ -381,8 +417,8 @@ func (tc *trmnlClient) refresh(fc *frameStore) error {
 	// render sizing. Constant integers, so always valid.
 	req.Header.Set("Width", strconv.Itoa(tc.panel.W))
 	req.Header.Set("Height", strconv.Itoa(tc.panel.H))
-	// Report our poll cadence (the refresh_rate TRMNL last gave us).
-	req.Header.Set("Refresh-Rate", strconv.Itoa(int(tc.fallback.Seconds())))
+	// Report our poll cadence (the refresh_rate TRMNL last gave us, or the fallback).
+	req.Header.Set("Refresh-Rate", strconv.Itoa(int(tc.interval().Seconds())))
 	// Forward the latest device telemetry (deviceStatus owns the units and the
 	// TRMNL header contract); a no-op until a hello has been parsed.
 	if tc.status != nil {
@@ -402,6 +438,9 @@ func (tc *trmnlClient) refresh(fc *frameStore) error {
 	if err := json.NewDecoder(resp.Body).Decode(&dr); err != nil {
 		return err
 	}
+	// Every response sets the cadence; one without a refresh_rate falls back to
+	// the configured interval.
+	tc.rate.Store(int64(refreshRate(dr.RefreshRate)))
 	if dr.ImageURL == "" {
 		return nil // no new image
 	}
@@ -415,9 +454,6 @@ func (tc *trmnlClient) refresh(fc *frameStore) error {
 		return err
 	}
 	fc.set(packed)
-	if dr.RefreshRate > 0 {
-		tc.fallback = time.Duration(dr.RefreshRate) * time.Second
-	}
 	return nil
 }
 
@@ -459,11 +495,7 @@ func (tc *trmnlClient) fetchFrame(url string) (packed []byte, err error) {
 
 func (tc *trmnlClient) loop(fc *frameStore) {
 	for {
-		interval := tc.fallback
-		if interval < time.Second {
-			interval = time.Second
-		}
-		time.Sleep(interval)
+		time.Sleep(tc.interval())
 		if err := tc.refresh(fc); err != nil {
 			log.Printf("TRMNL refresh failed: %v", err)
 			continue

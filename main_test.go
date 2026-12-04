@@ -4,9 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"errors"
+	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -307,5 +313,101 @@ func TestNetSessionIdleKeepsStream(t *testing.T) {
 	}
 	if ack, ok := m.(pv3.ImageAck); !ok || ack.ID != 7 {
 		t.Errorf("got %#v, want ImageAck{ID: 7}", m)
+	}
+}
+
+// A write the peer does not take fails after writeTimeout instead of blocking.
+func TestNetSessionWriteTimesOut(t *testing.T) {
+	defer func(d time.Duration) { writeTimeout = d }(writeTimeout)
+	writeTimeout = 50 * time.Millisecond
+	dev, shim := net.Pipe() // unbuffered: a write waits for a read that never comes
+	defer dev.Close()
+	defer shim.Close()
+	s := &netSession{conn: shim, r: bufio.NewReader(shim)}
+
+	done := make(chan error, 1)
+	go func() { done <- s.write(make([]byte, 1024)) }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, os.ErrDeadlineExceeded) {
+			t.Fatalf("write err = %v, want a deadline error", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("write to a peer that does not read still blocked after 5s")
+	}
+}
+
+// fakeTRMNL serves /api/display with the refresh_rate rate() returns, and a blank
+// image for the panel.
+func fakeTRMNL(t *testing.T, p pv3.Panel, rate func() string) *httptest.Server {
+	t.Helper()
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewGray(image.Rect(0, 0, p.W, p.H))); err != nil {
+		t.Fatal(err)
+	}
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/display" {
+			fmt.Fprintf(w, `{"image_url":"%s/screen.png"%s}`, srv.URL, rate())
+			return
+		}
+		w.Write(img.Bytes())
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// Each display response sets the poll cadence: its refresh_rate, capped at
+// maxRefresh, or the configured fallback when it has none. Reading the cadence
+// while a refresh runs is safe (run with -race).
+func TestTrmnlClientRefreshRate(t *testing.T) {
+	var rate string
+	srv := fakeTRMNL(t, pv3.Joan6, func() string { return rate })
+	tc := &trmnlClient{server: srv.URL, deviceID: "x", token: "y", fallback: time.Minute, panel: pv3.Joan6}
+	fc := &frameStore{}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { // the poll loop reads the cadence while touches refresh
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				tc.interval()
+			}
+		}
+	}()
+	defer func() { close(stop); wg.Wait() }()
+
+	for _, c := range []struct {
+		rate string
+		want time.Duration
+	}{
+		{``, time.Minute},
+		{`,"refresh_rate":900`, 15 * time.Minute},
+		{`,"refresh_rate":0`, time.Minute}, // back to the fallback, not stuck at 900
+		{`,"refresh_rate":900`, 15 * time.Minute},
+		{``, time.Minute},
+		{`,"refresh_rate":-5`, time.Minute},
+		{`,"refresh_rate":4611686018427387904`, maxRefresh}, // 2^62 s: would overflow
+	} {
+		rate = c.rate
+		if err := tc.refresh(fc); err != nil {
+			t.Fatalf("refresh with %q: %v", c.rate, err)
+		}
+		if got := tc.interval(); got != c.want {
+			t.Errorf("after %q: interval = %v, want %v", c.rate, got, c.want)
+		}
+	}
+}
+
+// The cadence never drops below a second, whatever the fallback.
+func TestTrmnlClientIntervalFloor(t *testing.T) {
+	tc := &trmnlClient{}
+	if got := tc.interval(); got != time.Second {
+		t.Errorf("interval with no fallback = %v, want 1s", got)
 	}
 }
