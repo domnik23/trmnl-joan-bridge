@@ -39,14 +39,14 @@ type inFlight struct {
 // servePro serves a Joan 6 Pro. Its firmware runs the Joan app, and the app paints
 // its own screen over any frame until it is in Custom Content mode. app answers
 // the app's Requests so that it gets there, and frames go out only while it is
-// (from POST vss://engine to DELETE vss://engine); new ones follow as partials or
-// full frames as for the Joan 6. The current frame is pushed in full, delivered
-// or not, whenever the app may have painted over it: on the first engine POST of
-// each connection, and right after the hello of a connection that finds the app
-// already in Custom Content (a reconnect: the app redraws its screen when the
-// link comes back, and its next engine POST may be minutes away; on the device
-// the first room query after a reconnect redraws it once more, which the engine
-// POST that follows repaints).
+// (from POST vss://engine to DELETE vss://engine); new images follow as full
+// frames (Panel.FullFramesOnly: partials landed in the wrong place on the Pro).
+// The current frame is pushed again, delivered or not, whenever the app may have
+// painted over it: on the first engine POST of each connection, and right after
+// the hello of a connection that finds the app already in Custom Content (a
+// reconnect: the app redraws its screen when the link comes back, and its next
+// engine POST may be minutes away; on the device the first room query after a
+// reconnect redraws it once more, which the engine POST that follows repaints).
 //
 // The Pro takes one packet at a time. A frame that arrives while it is still
 // handing a CBOR reply to the app stalls its receiver: it waits 10 s, frees both

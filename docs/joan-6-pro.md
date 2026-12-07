@@ -25,10 +25,9 @@ used for read-only comparison.
    ([The Joan app and Custom Content](#the-joan-app-and-custom-content)).
 3. **Frames.** Once the app has asked for rendering (`POST vss://engine`) the
    shim pushes the current frame in full, then each new image as a full frame
-   too (`FullFramesOnly`): partials, confirmed on the Joan 6, landed in the wrong
-   place on the Pro — rows shifted with wrap-around next to stale fragments. `DELETE vss://engine` stops the pushing. After a
-   reconnect the shim pushes the frame again right away
-   ([Reconnects](#reconnects)).
+   too (`FullFramesOnly`; [Partial updates](#partial-updates)).
+   `DELETE vss://engine` stops the pushing. After a reconnect the shim pushes
+   the frame again right away ([Reconnects](#reconnects)).
 4. **One packet at a time.** Every reply and frame waits for the device's ACK of
    the one before it, and a frame also waits for the link to be quiet
    ([One packet at a time](#one-packet-at-a-time)). This is `servePro` in
@@ -105,6 +104,19 @@ A video of a restart showed a pushed frame (Terminus's welcome screen) for about
   small text looks hollow, while flat areas look fine. `pv3.Joan6Pro` sets
   `LowNibbleLeft`. Both facts come from a photo of a rendered room screen and a
   simulation of the two orders; `TestPackShowsSourceOnScreen` encodes the model.
+
+**Partial updates.** Partials, confirmed on the Joan 6, landed in the wrong
+place on the Pro. A photo of a room screen after a few image changes showed a
+mosaic: the header, the divider and the date lines in place, but "Busy", its
+"until" line and the meeting titles shifted about 45 px to the left, their cut-off
+start showing at the right ("usy … B"), next to fragments of earlier images.
+The wrap-around stayed within the text margins, i.e. within the changed
+rectangle; a full frame wraps at the screen edges. So the Pro places a partial's
+rectangle, or the pixels within it, differently from the Joan 6, probably
+because its firmware rotates the portrait framebuffer onto the landscape panel.
+`pv3.Joan6Pro` sets `FullFramesOnly`: every new image goes out as a full frame,
+with the flash of a full refresh. `EncodePartial` does not model `ScanCarry`
+either: screen columns left of `ColStart` would come out one row off.
 
 **A landscape image is stretched.** Terminus renders this device as a 4:3
 *landscape* screen: the `screen--joan_6_pro` model is 1040×780 CSS px at pixel
@@ -292,6 +304,9 @@ HTTP proxy.
 4. Touch: the shim reads the app's forwarded touches as **Touch** and advances
    the playlist; not yet confirmed end to end, nor are the coordinates in
    portrait.
+5. Partial updates: how the Pro places a partial's rectangle. A test partial
+   with a known pattern (e.g. one full-width band of rows, then one narrow box)
+   would show it; until then the Pro gets full frames only.
 
 ## Bringing it up
 

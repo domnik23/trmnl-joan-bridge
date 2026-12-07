@@ -15,6 +15,10 @@ const maxPartialFraction = 6
 // Returns ok=false — the caller falls back to EncodeFrame — when nothing changed,
 // when the dirty box spans too much of the screen, or when the region is too small
 // to fill the fixed tail. See docs/partial-updates.md.
+//
+// The region geometry is the Joan 6's. It does not model ScanCarry: screen
+// columns left of ColStart would come out one row off. The Joan 6 Pro placed
+// partials wrongly anyway, which is why it has FullFramesOnly.
 func (p Panel) EncodePartial(prev, next []byte, id UUID) (frame []byte, ok bool) {
 	r, ok := p.dirtyRect(prev, next)
 	if !ok {

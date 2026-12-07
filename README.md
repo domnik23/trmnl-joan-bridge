@@ -140,7 +140,8 @@ docker build -t trmnl-joan-bridge .
   hello and runs the on-device Joan app, which paints over pushed frames. The
   shim answers the app's CBOR requests so that it enters its Custom Content mode
   and leaves the screen to the frames (proxying none of them), pushes only once
-  it has, and sends the Pro one packet at a time; see
+  it has, sends the Pro one packet at a time and every image as a full frame
+  (no partial updates); see
   [`docs/joan-6-pro.md`](docs/joan-6-pro.md).
 
 ## Repository layout

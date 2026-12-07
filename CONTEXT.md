@@ -59,7 +59,8 @@ panel's **Hello** and addresses every **Session ACK** and **Frame** to it.
 A rendered image encoded for the panel and wrapped for PV3 delivery. A **full
 frame** carries the whole screen (1024×758 on the Joan 6); a **partial update**
 carries only a changed rectangle. The shim pushes a Frame on first contact and whenever the
-image changes — a partial when it can, a full frame otherwise.
+image changes — a partial when it can, a full frame otherwise. The Joan 6 Pro
+gets full frames only: partials landed in the wrong place on it.
 
 ## Partial update
 
