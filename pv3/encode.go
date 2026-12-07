@@ -217,7 +217,7 @@ func rotateImage(src image.Image, deg int) image.Image {
 }
 
 // toPackedGray4 resizes src to W×H, converts to 4-bit grayscale, and packs 2
-// pixels per byte (high nibble = left pixel), W*H/2 bytes in all. The controller
+// pixels per byte (high nibble = left pixel unless LowNibbleLeft), W*H/2 bytes in all. The controller
 // begins each row's scan at column ColStart (224 on the Joan 6), so packed byte 0
 // of a row holds screen column ColStart, wrapping at the row's end: pre-shifting
 // the source this way makes the image appear where it belongs.
@@ -229,15 +229,30 @@ func (p Panel) toPackedGray4(src image.Image) []byte {
 	i := 0
 	for y := 0; y < p.H; y++ {
 		for b := 0; b < p.W/2; b++ {
-			x0 := (b*2 + p.ColStart) % p.W
-			x1 := (b*2 + 1 + p.ColStart) % p.W
-			g0 := to4bit(dst.NRGBAAt(x0, y))
-			g1 := to4bit(dst.NRGBAAt(x1, y))
+			g0 := to4bit(dst.NRGBAAt(p.source(b*2, y)))
+			g1 := to4bit(dst.NRGBAAt(p.source(b*2+1, y)))
+			if p.LowNibbleLeft {
+				g0, g1 = g1, g0
+			}
 			packed[i] = (g0 << 4) | g1
 			i++
 		}
 	}
 	return packed
+}
+
+// source returns the image pixel that packed column c of packed row y shows: the
+// column shifted by ColStart and wrapped at the row's end, from the next row when
+// the panel carries its scan over (ScanCarry).
+func (p Panel) source(c, y int) (int, int) {
+	x := c + p.ColStart
+	if x < p.W {
+		return x, y
+	}
+	if p.ScanCarry {
+		y = (y + 1) % p.H
+	}
+	return x - p.W, y
 }
 
 func to4bit(c color.NRGBA) uint8 {

@@ -93,7 +93,17 @@ A video of a restart showed a pushed frame (Terminus's welcome screen) for about
   instead of 379. With `ColStart` 0, packed pixel 0 lands on screen column ≈339,
   so the controller's scan starts there: `pv3.Joan6Pro` uses 340, the nearest
   even value (partial updates shift by whole bytes).
-- **No vertical shift is visible.**
+- **No vertical shift is visible** at that scale, but a thin horizontal line
+  shows one: left of column 340 it sits one pixel lower. The controller scans
+  the framebuffer as one run, so the columns the shift wraps around come from
+  the previous packed row. `pv3.Joan6Pro` sets `ScanCarry`: those columns are
+  packed from the next source row.
+- **The pixel order within a byte is the Joan 6's reversed.** With the left
+  pixel in the high nibble every pixel pair shows swapped: diagonal edges get a
+  2 px sawtooth, thin strokes split (the "I" in a logo turns into two bars) and
+  small text looks hollow, while flat areas look fine. `pv3.Joan6Pro` sets
+  `LowNibbleLeft`. Both facts come from a photo of a rendered room screen and a
+  simulation of the two orders; `TestPackShowsSourceOnScreen` encodes the model.
 
 **A landscape image is stretched.** Terminus renders this device as a 4:3
 *landscape* screen: the `screen--joan_6_pro` model is 1040×780 CSS px at pixel

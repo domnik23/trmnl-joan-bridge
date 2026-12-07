@@ -26,6 +26,15 @@ type Panel struct {
 	// each row maps to this screen column. See toPackedGray4. It must be even:
 	// partial updates shift by whole packed bytes (ColStart/2).
 	ColStart int
+	// LowNibbleLeft packs the left pixel of each byte into the low nibble. The
+	// Joan 6 takes it in the high nibble; on the Joan 6 Pro that order swaps every
+	// pixel pair, which saws diagonal edges and splits thin strokes.
+	LowNibbleLeft bool
+	// ScanCarry takes the columns the ColStart shift wraps around (screen columns
+	// 0..ColStart-1) from the next source row. The Joan 6 Pro scans its
+	// framebuffer as one run, so the wrapped part of packed row y shows on screen
+	// row y+1; without the carry those columns sit one pixel low.
+	ScanCarry bool
 }
 
 var (
@@ -37,8 +46,13 @@ var (
 	// upright, with the device standing portrait. ColStart is measured from a
 	// video of a frame pushed with ColStart 0, whose content showed shifted
 	// 339±5 px to the right with wrap-around; 340 is the nearest even value and
-	// not yet confirmed on the panel. See docs/joan-6-pro.md.
-	Joan6Pro = Panel{Name: "joan6pro", W: 758, H: 1024, Rotation: 0, ColStart: 340}
+	// not yet confirmed on the panel. LowNibbleLeft and ScanCarry come from a
+	// photo of a rendered screen: sawtoothed edges with a 2 px period, and a
+	// horizontal line stepping one pixel at column 340. See docs/joan-6-pro.md.
+	Joan6Pro = Panel{
+		Name: "joan6pro", W: 758, H: 1024, Rotation: 0, ColStart: 340,
+		LowNibbleLeft: true, ScanCarry: true,
+	}
 )
 
 // Panels lists the known models, the default first.
