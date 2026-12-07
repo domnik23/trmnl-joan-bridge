@@ -24,8 +24,9 @@ used for read-only comparison.
    Content and every other one with a 404; it proxies none
    ([The Joan app and Custom Content](#the-joan-app-and-custom-content)).
 3. **Frames.** Once the app has asked for rendering (`POST vss://engine`) the
-   shim pushes the current frame in full, then new images as partials or full
-   frames as for the Joan 6. `DELETE vss://engine` stops the pushing. After a
+   shim pushes the current frame in full, then each new image as a full frame
+   too (`FullFramesOnly`): partials, confirmed on the Joan 6, landed in the wrong
+   place on the Pro — rows shifted with wrap-around next to stale fragments. `DELETE vss://engine` stops the pushing. After a
    reconnect the shim pushes the frame again right away
    ([Reconnects](#reconnects)).
 4. **One packet at a time.** Every reply and frame waits for the device's ACK of

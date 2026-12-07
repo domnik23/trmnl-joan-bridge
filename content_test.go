@@ -251,8 +251,9 @@ func TestServeProRepaintsOnCustomContentStart(t *testing.T) {
 	})
 }
 
-// A new image is pushed when the link next goes quiet, as a partial against the
-// frame the device ACKed.
+// A new image is pushed when the link next goes quiet, as a full frame: the
+// Joan 6 Pro takes no partials (FullFramesOnly), even for a change small enough
+// for one.
 func TestServeProPushesNewFrameWhenIdle(t *testing.T) {
 	p := pv3.Joan6Pro
 	prev := framebuffer(p, 0)
@@ -260,9 +261,8 @@ func TestServeProPushesNewFrameWhenIdle(t *testing.T) {
 	for i := 100000; i < 130000; i++ {
 		next[i] = 0x5A
 	}
-	wantPartial, ok := p.EncodePartial(prev, next, proID)
-	if !ok {
-		t.Fatal("test setup: EncodePartial returned ok=false")
+	if _, ok := p.EncodePartial(prev, next, proID); !ok {
+		t.Fatal("test setup: change too small or large for a partial")
 	}
 	fc := &frameStore{}
 	fc.set(prev)
@@ -279,7 +279,7 @@ func TestServeProPushesNewFrameWhenIdle(t *testing.T) {
 		helloAck(1),
 		reply(engineReq(4, "POST"), proID),
 		p.EncodeFrame(prev, proID),
-		wantPartial,
+		p.EncodeFrame(next, proID),
 	})
 }
 

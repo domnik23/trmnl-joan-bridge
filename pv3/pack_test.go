@@ -111,3 +111,12 @@ func TestJoan6ProScanCarry(t *testing.T) {
 		t.Fatalf("packed row 1, column %d = %d, want 15", c, got)
 	}
 }
+
+func TestFullFramesOnly(t *testing.T) {
+	if Joan6.FullFramesOnly {
+		t.Error("Joan 6 must keep partial updates")
+	}
+	if !Joan6Pro.FullFramesOnly {
+		t.Error("Joan 6 Pro must send full frames only until partials are confirmed")
+	}
+}

@@ -35,6 +35,10 @@ type Panel struct {
 	// framebuffer as one run, so the wrapped part of packed row y shows on screen
 	// row y+1; without the carry those columns sit one pixel low.
 	ScanCarry bool
+	// FullFramesOnly sends every new image as a full frame. Partial-update
+	// geometry is confirmed on the Joan 6 only; on the Joan 6 Pro partials landed
+	// in the wrong place (rows shifted with wrap-around, stale fragments).
+	FullFramesOnly bool
 }
 
 var (
@@ -51,7 +55,7 @@ var (
 	// horizontal line stepping one pixel at column 340. See docs/joan-6-pro.md.
 	Joan6Pro = Panel{
 		Name: "joan6pro", W: 758, H: 1024, Rotation: 0, ColStart: 340,
-		LowNibbleLeft: true, ScanCarry: true,
+		LowNibbleLeft: true, ScanCarry: true, FullFramesOnly: true,
 	}
 )
 

@@ -310,10 +310,11 @@ func serve(s session, fc *frameStore, st *deviceStatus, panel pv3.Panel, onTouch
 }
 
 // encodeFor encodes packed for the device: a partial update when there is a
-// confirmed baseline (prev, what the device shows) and the change is small
-// enough, otherwise a full frame. mode names which, for logging.
+// confirmed baseline (prev, what the device shows), the panel takes partials and
+// the change is small enough, otherwise a full frame. mode names which, for
+// logging.
 func encodeFor(panel pv3.Panel, prev, packed []byte, id pv3.UUID) (frame []byte, mode string) {
-	if prev != nil {
+	if prev != nil && !panel.FullFramesOnly {
 		if frame, ok := panel.EncodePartial(prev, packed, id); ok {
 			return frame, "partial"
 		}
